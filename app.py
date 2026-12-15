@@ -1,24 +1,5 @@
 
 import streamlit as st
-import os
-import hashlib
-import numpy as np
-import faiss
-
-from io import BytesIO
-from docx import Document
-from pypdf import PdfReader
-from groq import Groq
-from sentence_transformers import SentenceTransformer
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from dotenv import load_dotenv
-
-
-# ==========================================
-# 1. PAGE CONFIGURATION
-# ==========================================
-
-load_dotenv()
 
 st.set_page_config(
     page_title="AURIX AI",
@@ -27,6 +8,255 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+st.markdown("""
+<style>
+
+.stApp {
+    background-color: #111827;
+    color: white;
+}
+
+.stMarkdown p, .stMarkdown li {
+    color: white !important;
+}
+
+h1, h2, h3 {
+    color: #60A5FA !important;
+}
+
+[data-testid="stChatMessage"] {
+    background-color: #17243A;
+    color: white;
+    border-radius: 12px;
+}
+
+.stMarkdown a {
+    color: #38BDF8 !important;
+}
+
+/* Sidebar Background */
+[data-testid="stSidebar"] {
+    background-color: #1E293B !important;
+}
+
+/* Chat Message Background */
+[data-testid="stChatMessage"] {
+    background-color: #263449 !important;
+    border: 1px solid #475569 !important;
+    border-radius: 12px !important;
+    padding: 15px !important;
+}
+
+/* Chat Input */
+[data-testid="stChatInput"] {
+    background-color: #263449 !important;
+    border-radius: 12px !important;
+}
+
+/* ===== BUTTON STYLING ===== */
+
+.stButton > button {
+    background-color: #2563EB !important;
+    color: #FFFFFF !important;
+    border: none !important;
+    border-radius: 10px !important;
+    padding: 10px 20px !important;
+    font-weight: 600 !important;
+    transition: 0.3s ease;
+}
+
+/* Button Hover */
+.stButton > button:hover {
+    background-color: #1D4ED8 !important;
+    color: #FFFFFF !important;
+    border: 1px solid #60A5FA !important;
+}
+
+/* Chat Send Button */
+[data-testid="stChatInput"] button {
+    background-color: #2563EB !important;
+    color: white !important;
+}
+/* ===== CHAT INPUT STYLING ===== */
+
+[data-testid="stChatInput"] textarea {
+    background-color: #1E293B !important;
+    color: #FFFFFF !important;
+    border: 1px solid #60A5FA !important;
+    border-radius: 12px !important;
+    caret-color: #FFFFFF !important;
+}
+
+[data-testid="stChatInput"] textarea::placeholder {
+    color: #CBD5E1 !important;
+}
+
+/* Input Focus */
+[data-testid="stChatInput"]:focus-within {
+    border-color: #38BDF8 !important;
+}
+
+/* Selection */
+::selection {
+    background-color: #2563EB;
+    color: white;
+}
+</style>
+""", unsafe_allow_html=True)
+
+import os
+import hashlib
+import numpy as np
+import faiss
+import sqlite3
+import uuid
+from tavily import TavilyClient
+
+from io import BytesIO
+from docx import Document
+from pypdf import PdfReader
+from groq import Groq
+from sentence_transformers import SentenceTransformer
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from dotenv import load_dotenv
+from datetime import datetime
+
+# CHAT HISTORY DATABASE
+
+def init_chat_database():
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS chats (
+            chat_id TEXT PRIMARY KEY,
+            title TEXT,
+            created_at TEXT
+        )
+    """)
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id TEXT,
+            role TEXT,
+            content TEXT,
+            timestamp TEXT
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+init_chat_database()
+
+def create_new_chat(title="New Chat"):
+    chat_id = str(uuid.uuid4())
+
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "INSERT INTO chats VALUES (?, ?, ?)",
+        (
+            chat_id,
+            title,
+            datetime.now().strftime("%d-%m-%Y %I:%M %p")
+        )
+    )
+
+    conn.commit()
+    conn.close()
+
+    return chat_id
+
+
+def update_chat_title(chat_id, title):
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "UPDATE chats SET title = ? WHERE chat_id = ?",
+        (title, chat_id)
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def save_chat_message(chat_id, role, content, timestamp):
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        """INSERT INTO messages
+        (chat_id, role, content, timestamp)
+        VALUES (?, ?, ?, ?)""",
+        (chat_id, role, content, timestamp)
+    )
+
+    conn.commit()
+    conn.close()
+
+
+def load_chat_messages(chat_id):
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT role, content, timestamp FROM messages WHERE chat_id = ?",
+        (chat_id,)
+    )
+
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        {
+            "role": row[0],
+            "content": row[1],
+            "timestamp": row[2]
+        }
+        for row in rows
+    ]
+
+
+def get_chat_history():
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "SELECT chat_id, title, created_at FROM chats ORDER BY rowid DESC"
+    )
+
+    chats = cursor.fetchall()
+    conn.close()
+
+    return chats
+
+
+def delete_chat(chat_id):
+    conn = sqlite3.connect("aurix_chat_history.db")
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "DELETE FROM messages WHERE chat_id = ?", (chat_id,)
+    )
+
+    cursor.execute(
+        "DELETE FROM chats WHERE chat_id = ?", (chat_id,)
+    )
+
+    conn.commit()
+    conn.close()
+
+# ==========================================
+# 1. PAGE CONFIGURATION
+# ==========================================
+
+load_dotenv()
+
 
 # ==========================================
 # 2. AURIX AI - PROFESSIONAL UI DESIGN
@@ -34,243 +264,55 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 
-:root {
-    --bg: #101C1B;
-    --sidebar: #142320;
-    --card: #1B2B28;
-    --card2: #223630;
-    --green: #65D6B0;
-    --gold: #D9B978;
-    --white: #F4F7F4;
-    --muted: #B8C9C2;
-}
-
-/* MAIN BACKGROUND */
-
 .stApp {
-    background: var(--bg);
-    color: var(--white);
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
     font-family: 'Inter', sans-serif;
 }
 
-.block-container {
-    max-width: 1200px;
-    padding-top: 2rem;
-    padding-bottom: 3rem;
+.stApp p, .stApp span, .stApp label, .stApp li,
+.stMarkdown, .stMarkdown p {
+    color: #111111 !important;
 }
 
-/* HEADER */
-
-header[data-testid="stHeader"] {
-    background: transparent;
+h1, h2, h3, h4 {
+    color: #000000 !important;
 }
-
-/* SIDEBAR */
 
 section[data-testid="stSidebar"] {
-    background: var(--sidebar);
-    border-right: 1px solid #345047;
-}
-
-section[data-testid="stSidebar"] > div {
-    padding-top: 2rem;
+    background-color: #F1F5F9 !important;
 }
 
 section[data-testid="stSidebar"] * {
-    color: var(--white);
+    color: #000000 !important;
 }
 
-/* BRAND */
-
-.brand-title {
-    font-size: 32px;
-    font-weight: 800;
-    letter-spacing: 1px;
-    color: var(--white);
+[data-testid="stChatMessage"] {
+    background-color: #F1F5F9 !important;
+    border: 1px solid #CBD5E1 !important;
+    color: #000000 !important;
 }
-
-.brand-accent {
-    color: var(--green);
-}
-
-.brand-caption {
-    color: var(--muted);
-    font-size: 11px;
-    letter-spacing: 2px;
-}
-
-/* MAIN HEADING */
-
-.hero-title {
-    color: var(--white);
-    font-size: 46px;
-    font-weight: 800;
-    letter-spacing: -1.5px;
-    margin-bottom: 5px;
-}
-
-.hero-subtitle {
-    color: var(--muted);
-    font-size: 14px;
-    letter-spacing: 1.5px;
-    margin-bottom: 28px;
-}
-
-/* HEADINGS */
-
-h1, h2, h3, h4 {
-    color: var(--white) !important;
-    font-weight: 700 !important;
-}
-
-/* GENERAL TEXT */
-
-p, li, label {
-    color: var(--white);
-}
-
-/* DASHBOARD CARDS */
-
-.info-card {
-    background: linear-gradient(
-        135deg,
-        #1B2B28,
-        #223630
-    );
-
-    border: 1px solid #426257;
-    border-radius: 16px;
-    padding: 22px;
-    min-height: 110px;
-    transition: 0.3s ease;
-}
-
-.info-card:hover {
-    border-color: var(--green);
-    transform: translateY(-2px);
-}
-
-.info-card h4 {
-    color: var(--muted) !important;
-    font-size: 13px;
-    font-weight: 500;
-    margin: 0;
-}
-
-.info-card p {
-    color: var(--green);
-    font-size: 28px;
-    font-weight: 800;
-    margin-top: 10px;
-}
-
-/* CHAT MESSAGES */
-
-.stChatMessage {
-    background: #1B2B28;
-    border: 1px solid #426257;
-    border-radius: 15px;
-    padding: 16px;
-    margin-bottom: 12px;
-}
-
-/* CHAT INPUT */
-
-.stChatInput textarea {
-    background: #223630 !important;
-    color: #FFFFFF !important;
-    border: 1px solid #65D6B0 !important;
-    border-radius: 12px !important;
-}
-
-.stChatInput textarea::placeholder {
-    color: #B8C9C2 !important;
-}
-
-/* BUTTONS */
-
-.stButton > button {
-    background: #65D6B0;
-    color: #10201B !important;
-    border: none;
-    border-radius: 10px;
-    font-weight: 700;
-    min-height: 42px;
-    transition: 0.3s ease;
-}
-
-.stButton > button:hover {
-    background: #D9B978;
-    color: #10201B !important;
-    border: none;
-}
-
-/* FILE UPLOADER */
-
-[data-testid="stFileUploader"] {
-    background: #1B2B28;
-    border: 1px dashed #65D6B0;
-    border-radius: 14px;
-    padding: 12px;
-}
-
-/* ALERTS */
-
-[data-testid="stAlert"] {
-    border-radius: 12px;
-}
-
-/* DIVIDER */
-
-hr {
-    border-color: #345047;
-}
-
-/* FOOTER */
-
-.footer {
-    color: #B8C9C2;
-    font-size: 12px;
-    text-align: center;
-    padding-top: 30px;
-}
-
-/* LINKS */
-
-a {
-    color: #65D6B0 !important;
-}
-
-/* SELECT BOX */
-
-div[data-baseweb="select"] > div {
-    background-color: #223630;
-    border-color: #426257;
-    color: white;
-}
-
-/* TEXT INPUTS */
 
 .stTextInput input,
-.stTextArea textarea {
-    background: #223630 !important;
-    color: white !important;
-    border: 1px solid #426257 !important;
+.stTextArea textarea,
+[data-testid="stChatInput"] textarea {
+    background-color: #FFFFFF !important;
+    color: #000000 !important;
+    border: 2px solid #64748B !important;
 }
 
-/* CHECKBOX */
-
-.stCheckbox label {
-    color: #F4F7F4 !important;
+.stButton button {
+    background-color: #1D4ED8 !important;
+    color: #FFFFFF !important;
 }
 
+a {
+    color: #0000CC !important;
+}
 </style>
 """, unsafe_allow_html=True)
-
-
 # ==========================================
 # 3. MAIN HEADER
 # ==========================================
@@ -301,6 +343,18 @@ if not api_key:
     st.stop()
 
 client = Groq(api_key=api_key)
+
+# TAVILY WEB SEARCH CONNECTION
+
+tavily_api_key = os.getenv("TAVILY_API_KEY")
+
+if not tavily_api_key:
+    st.error("TAVILY_API_KEY not found in .env file.")
+    st.stop()
+
+tavily_client = TavilyClient(
+    api_key=tavily_api_key
+)
 
 
 # ==========================================
@@ -494,11 +548,169 @@ def retrieve_documents(
 
     return results
 
+   
+# ==========================================
+# WEB SEARCH FUNCTION
+# ==========================================
+
+def web_search(query):
+
+    response = tavily_client.search(
+        query=str(query).strip(),
+        max_results=5
+    )
+
+    search_results = []
+
+    for result in response.get("results", []):
+
+        search_results.append({
+            "title": result.get("title", ""),
+            "url": result.get("url", ""),
+            "content": result.get("content", "")
+        })
+
+    return search_results
+
+
+def search_images(query):
+    images = []
+
+    # Primary: Tavily Image Search
+    try:
+        response = tavily_client.search(
+            query=str(query).strip(),
+            max_results=8,
+            include_images=True
+        )
+
+        images = response.get("images", [])
+
+    except Exception as e:
+        print("Tavily image search failed:", e)
+
+    # Fallback: Wikimedia Commons
+    if not images:
+        try:
+            import requests
+
+            url = "https://commons.wikimedia.org/w/api.php"
+
+            params = {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrnamespace": 6,
+                "gsrlimit": 8,
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": 600,
+                "format": "json"
+            }
+
+            response = requests.get(
+                url, params=params, timeout=15
+            )
+
+            data = response.json()
+
+            pages = data.get("query", {}).get("pages", {})
+
+            for page in pages.values():
+                info = page.get("imageinfo", [])
+
+                if info:
+                    images.append(
+                        info[0].get("thumburl")
+                        or info[0].get("url")
+                    )
+
+        except Exception as e:
+            print("Fallback image search failed:", e)
+
+    return images
+
+
+# ==========================================
+# WEB AI CHATBOT
+# ==========================================
+
+def web_chatbot(query):
+
+    results = web_search(query)
+
+    if not results:
+        response = client.chat.completions.create(
+            model="openai/gpt-oss-120b",
+            messages=[
+                {
+                    "role": "system",
+                    "content": """
+                    You are AURIX AI, a helpful general AI assistant.
+                    Answer general knowledge questions clearly.
+                    Use simple language.
+                    If you are uncertain, mention it.
+                    """
+                },
+                {
+                    "role": "user",
+                    "content": query
+                }
+            ],
+            temperature=0.2
+        )
+
+        return response.choices[0].message.content, []
+
+    context = ""
+
+    for i, result in enumerate(results, 1):
+        context += f"""
+Source {i}
+Title: {result['title']}
+URL: {result['url']}
+Content: {result['content']}
+"""
+
+    response = client.chat.completions.create(
+        model="openai/gpt-oss-120b",
+        messages=[
+            {
+                "role": "system",
+                "content": """
+You are AURIX AI, an intelligent research assistant.
+Answer using the provided internet search results.
+Do not invent facts.
+Use simple language.
+Mention dates when relevant.
+"""
+            },
+            {
+                "role": "user",
+                "content": f"""
+Question: {query}
+
+Search Results:
+{context}
+"""
+            }
+        ],
+        temperature=0.2
+    )
+
+    answer = response.choices[0].message.content
+
+    sources = [
+        {"title": r["title"], "url": r["url"]}
+        for r in results
+    ]
+
+    return answer, sources
+
 
 # ==========================================
 # 9. AURIX AI RAG CHATBOT
 # ==========================================
-
 def rag_chatbot(
     query,
     index,
@@ -590,13 +802,13 @@ def rag_chatbot(
 # 10. SESSION STATE INITIALIZATION
 # ==========================================
 
-if "messages" not in st.session_state:
+if "active_chat_id" not in st.session_state:
+    st.session_state.active_chat_id = create_new_chat()
 
+if "messages" not in st.session_state:
     st.session_state.messages = []
 
-
 if "document_signature" not in st.session_state:
-
     st.session_state.document_signature = None
 
 
@@ -605,6 +817,51 @@ if "document_signature" not in st.session_state:
 # ==========================================
 
 with st.sidebar:
+
+    st.divider()
+
+    st.markdown("### 💬 Chat Management")
+
+    if st.button("🗑️ Clear Chat", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
+
+    st.divider()
+    st.markdown("### 💬 Chat History")
+
+    if st.button("➕ New Chat", use_container_width=True):
+        st.session_state.active_chat_id = create_new_chat()
+        st.session_state.messages = []
+        st.rerun()
+
+    chat_history = get_chat_history()
+
+    if chat_history:
+        chat_options = {
+            f"{chat[1]} - {chat[2]}": chat[0]
+            for chat in chat_history
+        }
+
+        selected_chat = st.selectbox(
+            "Previous Chats",
+            list(chat_options.keys())
+        )
+
+        if st.button("📂 Open Chat", use_container_width=True):
+            chat_id = chat_options[selected_chat]
+            st.session_state.active_chat_id = chat_id
+            st.session_state.messages = load_chat_messages(chat_id)
+            st.rerun()
+
+        if st.button("🗑️ Delete Chat", use_container_width=True):
+            chat_id = chat_options[selected_chat]
+            delete_chat(chat_id)
+
+            if st.session_state.active_chat_id == chat_id:
+                st.session_state.active_chat_id = create_new_chat()
+                st.session_state.messages = []
+
+            st.rerun()
 
     st.markdown("""
     <div class="brand-title">
@@ -656,15 +913,7 @@ with st.sidebar:
 
     st.divider()
 
-    if st.button(
-        "🗑️ Clear Chat History",
-        use_container_width=True
-    ):
-
-        st.session_state.messages = []
-
-        st.rerun()
-
+    
     st.markdown("""
     <div class="footer">
         AURIX AI<br>
@@ -718,8 +967,8 @@ if uploaded_files:
             "AURIX AI is processing your documents..."
         ):
 
-            index, chunks, total_documents = (
-                build_vector_database(files_data)
+            index, chunks, total_documents = build_vector_database(
+                files_data
             )
 
         st.success(
@@ -810,13 +1059,25 @@ if uploaded_files:
 
             # Display user message
 
+            user_timestamp = datetime.now().strftime("%d-%m-%Y %I:%M %p")
+
             st.session_state.messages.append({
-
                 "role": "user",
-
-                "content": question
-
+                "content": question,
+                "timestamp": user_timestamp
             })
+            if len(st.session_state.messages) == 1:
+                update_chat_title(
+                    st.session_state.active_chat_id,
+                    question[:35]
+                )
+
+            save_chat_message(
+                st.session_state.active_chat_id,
+                "user",
+                question,
+                user_timestamp
+            )
 
             with st.chat_message("user"):
 
@@ -832,28 +1093,71 @@ if uploaded_files:
 
                     try:
 
-                        answer, sources = rag_chatbot(
-                            question,
-                            index,
-                            chunks
+                        image_keywords = [
+                            "image", "images", "picture", "pictures",
+                            "photo", "photos", "show me", "display",
+                            "give me"
+                        ]
+
+                        is_image_request = any(
+                            word in question.lower()
+                            for word in image_keywords
                         )
 
+                        if is_image_request:
+                            answer = "Here are the images you requested."
+                            sources = []
+                        else:
+                            answer, sources = rag_chatbot(
+                                question,
+                                index,
+                                chunks
+                            )
+
                         st.markdown(answer)
+
+                        # IMAGE SEARCH AND DISPLAY
+
+                        if is_image_request:
+
+                            image_results = search_images(question)
+
+                            image_urls = []
+
+                            for img in image_results:
+                                if isinstance(img, str):
+                                    image_urls.append(img)
+                                elif isinstance(img, dict):
+                                    url = img.get("url") or img.get("image_url")
+                                    if url:
+                                        image_urls.append(url)
+
+                            if image_urls:
+                                st.markdown("### 🖼️ Related Images")
+                                st.image(image_urls[:6], use_container_width=True)
+                            else:
+                                st.info("No images found. Please try another search.")
 
                         st.caption(
                             "📄 Sources: "
                             + ", ".join(sources)
                         )
 
+                        assistant_timestamp = datetime.now().strftime("%d-%m-%Y %I:%M %p")
+
                         st.session_state.messages.append({
-
                             "role": "assistant",
-
                             "content": answer,
-
+                            "timestamp": assistant_timestamp,
                             "sources": sources
-
                         })
+
+                        save_chat_message(
+                            st.session_state.active_chat_id,
+                            "assistant",
+                            answer,
+                            assistant_timestamp
+                        )
 
                     except Exception as e:
 
@@ -966,3 +1270,154 @@ else:
         AURIX AI · Intelligent Document Assistant
     </div>
     """, unsafe_allow_html=True)
+    # ==========================================
+    # GENERAL AI CHAT
+    # ==========================================
+
+    st.markdown("### 💬 Chat with AURIX AI")
+
+    st.caption(
+        "Ask general questions and get answers "
+        "using real-time internet search."
+    )
+
+    # Display chat history
+
+    for message in st.session_state.messages:
+
+        with st.chat_message(message["role"]):
+
+            st.markdown(message["content"])
+            st.caption(
+    "🕒 " + message.get("timestamp", "No timestamp")
+)
+
+            if message.get("timestamp"):
+                st.caption("🕒 " + message["timestamp"])
+
+            if message.get("sources"):
+
+                st.markdown("**🔗 References:**")
+
+                for source in message["sources"]:
+
+                    st.markdown(
+                        f"- [{source['title']}]({source['url']})"
+                    )
+
+    # General question input
+
+    question = st.chat_input(
+        "Ask anything..."
+    )
+
+    if question:
+
+        user_timestamp = datetime.now().strftime("%d-%m-%Y %I:%M %p")
+
+        st.session_state.messages.append({
+            "role": "user",
+            "content": question,
+            "timestamp": user_timestamp
+        })
+
+        save_chat_message(
+            st.session_state.active_chat_id,
+            "user",
+            question,
+            user_timestamp
+        )
+
+        if len(st.session_state.messages) == 1:
+            update_chat_title(
+                st.session_state.active_chat_id,
+                question[:35]
+            )
+
+        with st.chat_message("user"):
+            st.markdown(question)
+
+        with st.chat_message("assistant"):
+
+            with st.spinner("AURIX AI is researching..."):
+
+                try:
+                    image_keywords = [
+                        "image", "images", "picture", "pictures",
+                        "photo", "photos", "show me", "display",
+                        "give me"
+                    ]
+
+                    is_image_request = any(
+                        word in question.lower()
+                        for word in image_keywords
+                    )
+
+                    if is_image_request:
+
+                        image_results = search_images(question)
+
+                        image_urls = []
+
+                        for img in image_results:
+                            if isinstance(img, str):
+                                image_urls.append(img)
+                            elif isinstance(img, dict):
+                                url = img.get("url") or img.get("image_url")
+                                if url:
+                                    image_urls.append(url)
+
+                        answer = "Here are the images you requested."
+                        sources = []
+
+                        st.markdown(answer)
+
+                        if image_urls:
+                            st.markdown("### 🖼️ Related Images")
+                            st.image(image_urls[:6], use_container_width=True)
+                        else:
+                            st.info("No images found. Please try another search.")
+
+                    else:
+                        greetings = ["hi", "hello", "hey", "bye", "goodbye", "good night"]
+                        user_input = question.strip().lower().rstrip("!?. ")
+
+                        if user_input in greetings:
+                            if user_input in ["bye", "goodbye", "good night"]:
+                                answer = "Goodbye! Have a great day!"
+                            else:
+                                answer = "Hello! How can I help you?"
+
+                            sources = []
+
+                        else:
+                            answer, sources = web_chatbot(question)
+
+                        st.markdown(answer)
+
+                        if sources:
+                            st.markdown("**🔗 References:**")
+
+                            for source in sources:
+                                st.markdown(
+                                    f"- [{source['title']}]({source['url']})"
+                                )
+
+                    assistant_timestamp = datetime.now().strftime("%d-%m-%Y %I:%M %p")
+
+                    st.session_state.messages.append({
+                        "role": "assistant",
+                        "content": answer,
+                        "timestamp": assistant_timestamp,
+                        "sources": sources
+                    })
+
+                    save_chat_message(
+                        st.session_state.active_chat_id,
+                        "assistant",
+                        answer,
+                        assistant_timestamp
+                    )
+
+                except Exception as e:
+                    st.exception(e)
